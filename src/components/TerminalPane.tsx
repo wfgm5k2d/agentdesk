@@ -19,9 +19,64 @@ interface TerminalPaneProps {
   session: TerminalSession;
   isActive: boolean;
   onExit: (id: string) => void;
+  onIdleNotify?: (id: string) => void;
 }
 
-export function TerminalPane({ session, isActive, onExit }: TerminalPaneProps) {
+const DARK_THEME = {
+  background: "#090c10",
+  foreground: "#e6edf3",
+  cursor: "#58a6ff",
+  selectionBackground: "rgba(56, 139, 253, 0.3)",
+  black: "#484f58",
+  red: "#ff7b72",
+  green: "#3fb950",
+  yellow: "#d29922",
+  blue: "#58a6ff",
+  magenta: "#bc8cff",
+  cyan: "#39c5cf",
+  white: "#b1bac4",
+  brightBlack: "#6e7681",
+  brightRed: "#ffa198",
+  brightGreen: "#56d364",
+  brightYellow: "#e3b341",
+  brightBlue: "#79c0ff",
+  brightMagenta: "#d2a8ff",
+  brightCyan: "#56d4dd",
+  brightWhite: "#f0f6fc",
+};
+
+const LIGHT_THEME = {
+  background: "#ffffff",
+  foreground: "#1f2328",
+  cursor: "#0969da",
+  selectionBackground: "rgba(9, 105, 218, 0.2)",
+  black: "#24292f",
+  red: "#cf222e",
+  green: "#116329",
+  yellow: "#4d2d00",
+  blue: "#0969da",
+  magenta: "#8250df",
+  cyan: "#1b7c83",
+  white: "#6e7781",
+  brightBlack: "#57606a",
+  brightRed: "#a40e26",
+  brightGreen: "#1a7f37",
+  brightYellow: "#633c01",
+  brightBlue: "#218bff",
+  brightMagenta: "#a475f9",
+  brightCyan: "#3192aa",
+  brightWhite: "#8c959f",
+};
+
+export function TerminalPane({
+  session,
+  isActive,
+  onExit,
+  onIdleNotify,
+}: TerminalPaneProps) {
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -36,29 +91,21 @@ export function TerminalPane({ session, isActive, onExit }: TerminalPaneProps) {
       fontSize: 13,
       lineHeight: 1.28,
       fontFamily: "'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace",
-      theme: {
-        background: "#090c10",
-        foreground: "#e6edf3",
-        cursor: "#58a6ff",
-        selectionBackground: "rgba(56, 139, 253, 0.3)",
-        black: "#484f58",
-        red: "#ff7b72",
-        green: "#3fb950",
-        yellow: "#d29922",
-        blue: "#58a6ff",
-        magenta: "#bc8cff",
-        cyan: "#39c5cf",
-        white: "#b1bac4",
-        brightBlack: "#6e7681",
-        brightRed: "#ffa198",
-        brightGreen: "#56d364",
-        brightYellow: "#e3b341",
-        brightBlue: "#79c0ff",
-        brightMagenta: "#d2a8ff",
-        brightCyan: "#56d4dd",
-        brightWhite: "#f0f6fc",
-      },
+      theme:
+        document.documentElement.getAttribute("data-theme") === "light"
+          ? LIGHT_THEME
+          : DARK_THEME,
       allowProposedApi: true,
+    });
+
+    const themeObserver = new MutationObserver(() => {
+      const isLight =
+        document.documentElement.getAttribute("data-theme") === "light";
+      term.options.theme = isLight ? LIGHT_THEME : DARK_THEME;
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
     });
 
     const fitAddon = new FitAddon();
@@ -93,6 +140,14 @@ export function TerminalPane({ session, isActive, onExit }: TerminalPaneProps) {
     const unlistenOutputPromise = listen<PtyOutputPayload>("pty-output", (event) => {
       if (event.payload.id === session.id) {
         term.write(new Uint8Array(event.payload.data));
+        if (!isActiveRef.current && onIdleNotify) {
+          if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+          idleTimerRef.current = setTimeout(() => {
+            if (!isActiveRef.current) {
+              onIdleNotify(session.id);
+            }
+          }, 2500);
+        }
       }
     });
 

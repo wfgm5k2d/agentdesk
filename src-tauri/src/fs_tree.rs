@@ -17,6 +17,14 @@ const IGNORED_DIRS: &[&str] = &[
     "dist",
     ".venv",
     "__pycache__",
+    "vendor",
+    "var",
+    "cache",
+    ".cache",
+    ".idea",
+    "build",
+    "coverage",
+    "tmp",
 ];
 
 #[tauri::command]
@@ -117,4 +125,199 @@ pub fn get_default_workspace() -> String {
         return git_dir.to_string_lossy().to_string();
     }
     home
+}
+
+#[derive(Serialize)]
+pub struct TextSearchMatch {
+    pub path: String,
+    pub line: usize,
+    pub preview: String,
+}
+
+fn search_files_recursive(
+    root: &Path,
+    dir: &Path,
+    query_lower: &str,
+    out: &mut Vec<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+
+        if is_dir {
+            if IGNORED_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            search_files_recursive(root, &path, query_lower, out, limit);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            let rel_str = rel.to_string_lossy().to_string();
+            if query_lower.is_empty() || rel_str.to_lowercase().contains(query_lower) {
+                out.push(rel_str);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn search_project_files(root: String, query: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root_path = Path::new(&root);
+        if !root_path.is_dir() {
+            return Ok(vec![]);
+        }
+
+        let q = query.trim().to_lowercase();
+        let mut matched = Vec::new();
+        search_files_recursive(root_path, root_path, &q, &mut matched, 200);
+
+        // Prioritize filename matches over directory-only matches
+        if !q.is_empty() {
+            matched.sort_by_key(|p| {
+                let fname = Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if fname == q {
+                    0
+                } else if fname.starts_with(&q) {
+                    1
+                } else if fname.contains(&q) {
+                    2
+                } else {
+                    3
+                }
+            });
+        }
+
+        matched.truncate(100);
+        Ok(matched)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn matches_mask(file_path: &str, mask: &str) -> bool {
+    let trimmed = mask.trim();
+    if trimmed.is_empty() || trimmed == "*.*" || trimmed == "*" {
+        return true;
+    }
+    let file_lower = file_path.to_lowercase();
+    for part in trimmed.split([',', ';', ' ']) {
+        let p = part.trim().to_lowercase();
+        if p.is_empty() {
+            continue;
+        }
+        if p == "*.*" || p == "*" {
+            return true;
+        }
+        if let Some(ext) = p.strip_prefix('*') {
+            if file_lower.ends_with(ext) {
+                return true;
+            }
+        } else if file_lower.ends_with(&p) {
+            return true;
+        }
+    }
+    false
+}
+
+fn search_in_files_recursive(
+    root: &Path,
+    dir: &Path,
+    q_lower: &str,
+    file_mask: &str,
+    results: &mut Vec<TextSearchMatch>,
+    limit: usize,
+) {
+    if results.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if results.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+
+        if is_dir {
+            if IGNORED_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            search_in_files_recursive(root, &path, q_lower, file_mask, results, limit);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            let rel_str = rel.to_string_lossy().to_string();
+            if !matches_mask(&rel_str, file_mask) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > 1_000_000 {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for (idx, line_str) in content.lines().enumerate() {
+                if line_str.to_lowercase().contains(q_lower) {
+                    let preview = line_str.trim();
+                    let preview = if preview.len() > 160 {
+                        format!("{}…", &preview[..160])
+                    } else {
+                        preview.to_string()
+                    };
+                    results.push(TextSearchMatch {
+                        path: rel_str.clone(),
+                        line: idx + 1,
+                        preview,
+                    });
+                    if results.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn search_in_files(
+    root: String,
+    query: String,
+    file_mask: String,
+) -> Result<Vec<TextSearchMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let q = query.trim();
+        if q.len() < 2 {
+            return Ok(vec![]);
+        }
+        let root_path = Path::new(&root);
+        if !root_path.is_dir() {
+            return Ok(vec![]);
+        }
+
+        let q_lower = q.to_lowercase();
+        let mut results = Vec::new();
+        search_in_files_recursive(root_path, root_path, &q_lower, &file_mask, &mut results, 200);
+
+        Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

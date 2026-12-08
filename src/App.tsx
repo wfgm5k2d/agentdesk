@@ -1,22 +1,31 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  Check,
   FolderOpen,
   GitBranch,
+  Loader2,
+  Moon,
   PanelLeft,
   Plus,
   RefreshCw,
   Settings,
+  Sun,
   Terminal as TerminalIcon,
   X,
 } from "lucide-react";
 import { TerminalPane } from "./components/TerminalPane";
 import { FileTreeDrawer } from "./components/FileTreeDrawer";
 import { DiffCodePanel } from "./components/DiffCodePanel";
+import { GitChangesPanel } from "./components/GitChangesPanel";
+import { FileSearchModal, TextSearchModal } from "./components/SearchModals";
+import { GitBranchesModal } from "./components/GitBranchesModal";
+import { getStoredLocale, t, type Locale } from "./i18n";
 import { CustomLaunchModal } from "./components/CustomLaunchModal";
 import { SettingsModal } from "./components/SettingsModal";
 import type {
+  DiffReviewComment,
   GitOverview,
   HarnessKind,
   RightPanelView,
@@ -41,6 +50,272 @@ export function App() {
   const [selectedTreeFile, setSelectedTreeFile] = useState<string | null>(null);
   const [showCustomModal, setShowCustomModal] = useState<boolean>(false);
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showFileSearch, setShowFileSearch] = useState<boolean>(false);
+  const [showTextSearch, setShowTextSearch] = useState<boolean>(false);
+  const [showBranchesModal, setShowBranchesModal] = useState<boolean>(false);
+  const [branchesAnchor, setBranchesAnchor] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const branchBtnRef = useRef<HTMLButtonElement>(null);
+  const [initialPushTarget, setInitialPushTarget] = useState<{
+    repoRelPath: string;
+    repoName: string;
+    branch: string;
+  } | null>(null);
+  const [reviewComments, setReviewComments] = useState<DiffReviewComment[]>([]);
+  const [pushStatus, setPushStatus] = useState<{
+    state: "pushing" | "done" | "error";
+    label: string;
+    detail?: string;
+  } | null>(null);
+  const [pushErrorExpanded, setPushErrorExpanded] = useState(false);
+  const [pushErrorAnchor, setPushErrorAnchor] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const pushPillRef = useRef<HTMLDivElement>(null);
+  const [sessionMenu, setSessionMenu] = useState<{
+    x: number;
+    y: number;
+    sessionId: string;
+    title: string;
+    source: "sidebar" | "tab";
+  } | null>(null);
+  const [renamingSession, setRenamingSession] = useState<{
+    id: string;
+    source: "sidebar" | "tab";
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  useEffect(() => {
+    const close = () => setSessionMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
+
+  const saveSessionRename = (id: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) {
+      setRenamingSession(null);
+      return;
+    }
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, title: trimmed } : s))
+    );
+    try {
+      const raw = localStorage.getItem("agentdesk.sessionTitles");
+      const map = raw ? JSON.parse(raw) : {};
+      map[id] = trimmed;
+      localStorage.setItem("agentdesk.sessionTitles", JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+    setRenamingSession(null);
+  };
+
+  const changeSessionFolder = async (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: target?.cwd || projectPath,
+    });
+    if (!selected || typeof selected !== "string") return;
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sessionId ? { ...s, cwd: selected } : s))
+    );
+    invoke("write_pty", {
+      id: sessionId,
+      data: `cd "${selected}"\r`,
+    }).catch(() => {});
+    if (sessionId === activeSessionId) {
+      setProjectPath(selected);
+    }
+  };
+
+  const handleBackgroundPush = async (
+    repoRelPath: string,
+    repoName: string,
+    branch: string
+  ) => {
+    setPushErrorExpanded(false);
+    setPushStatus({ state: "pushing", label: `Push ${repoName}/${branch}...` });
+    try {
+      await invoke<string>("push_git_branch", {
+        cwd: projectPath,
+        repoRelPath,
+        branch,
+      });
+      setPushStatus({ state: "done", label: `Pushed ${branch}` });
+      refreshGit();
+      setTimeout(() => {
+        setPushStatus((cur) => (cur?.state === "done" ? null : cur));
+      }, 3000);
+    } catch (err) {
+      const msg = String(err);
+      setPushStatus({
+        state: "error",
+        label: `Push error: ${msg}`,
+        detail: msg,
+      });
+    }
+  };
+  const [selectedGitFiles, setSelectedGitFiles] = useState<Set<string>>(
+    new Set()
+  );
+  const [partialFiles, setPartialFiles] = useState<
+    Record<string, { selected: Set<number>; diffText: string }>
+  >({});
+
+  const clearPartialFor = (filePath: string) => {
+    setPartialFiles((prev) => {
+      if (!prev[filePath]) return prev;
+      const copy = { ...prev };
+      delete copy[filePath];
+      return copy;
+    });
+  };
+
+  const handleToggleGitFile = (filePath: string) => {
+    clearPartialFor(filePath);
+    setSelectedGitFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      return next;
+    });
+  };
+
+  const handleToggleGitGroup = (filePaths: string[]) => {
+    for (const p of filePaths) clearPartialFor(p);
+    setSelectedGitFiles((prev) => {
+      const next = new Set(prev);
+      const allSelected = filePaths.every((p) => next.has(p));
+      if (allSelected) {
+        for (const p of filePaths) next.delete(p);
+      } else {
+        for (const p of filePaths) next.add(p);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleDiffLine = (
+    filePath: string,
+    rowIdx: number,
+    allChangedIndices: number[],
+    diffText: string
+  ) => {
+    if (selectedGitFiles.has(filePath)) {
+      setSelectedGitFiles((prev) => {
+        const next = new Set(prev);
+        next.delete(filePath);
+        return next;
+      });
+      const remaining = new Set(allChangedIndices.filter((i) => i !== rowIdx));
+      if (remaining.size > 0) {
+        setPartialFiles((prev) => ({
+          ...prev,
+          [filePath]: { selected: remaining, diffText },
+        }));
+      }
+      return;
+    }
+
+    const cur = partialFiles[filePath]?.selected ?? new Set<number>();
+    const next = new Set(cur);
+    if (next.has(rowIdx)) next.delete(rowIdx);
+    else next.add(rowIdx);
+
+    if (next.size === 0) {
+      clearPartialFor(filePath);
+    } else if (
+      allChangedIndices.length > 0 &&
+      next.size === allChangedIndices.length
+    ) {
+      clearPartialFor(filePath);
+      setSelectedGitFiles((prev) => new Set(prev).add(filePath));
+    } else {
+      setPartialFiles((prev) => ({
+        ...prev,
+        [filePath]: { selected: next, diffText },
+      }));
+    }
+  };
+
+  const sendReviewToAgent = () => {
+    if (reviewComments.length === 0 || !activeSessionId) return;
+    const body = reviewComments
+      .map((c, idx) => {
+        const lines =
+          c.startLine === c.endLine
+            ? `${c.startLine}`
+            : `${c.startLine}-${c.endLine}`;
+        return `${idx + 1}. File: ${c.filePath}\n   Lines: ${lines}\n   Comment: ${c.text}`;
+      })
+      .join("\n\n");
+    const payload = `Code review comments:\n\n${body}\n`;
+    invoke("write_pty", { id: activeSessionId, data: payload }).catch(() => {});
+    setReviewComments([]);
+  };
+  const [theme, setTheme] = useState<"light" | "dark">(
+    () => (localStorage.getItem("agentdesk.theme") as "light" | "dark") || "light"
+  );
+  const [locale, setLocale] = useState<Locale>(getStoredLocale);
+
+  useEffect(() => {
+    const onLocaleChange = (e: Event) => {
+      const next = (e as CustomEvent<Locale>).detail;
+      if (next === "ru" || next === "en") setLocale(next);
+    };
+    window.addEventListener("agentdesk-locale-change", onLocaleChange);
+    return () =>
+      window.removeEventListener("agentdesk-locale-change", onLocaleChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("agentdesk.theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
+  useEffect(() => {
+    let lastShiftTime = 0;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setShowFileSearch(false);
+        setShowTextSearch(true);
+        return;
+      }
+
+      if (e.key === "Shift" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.repeat) return;
+        const now = Date.now();
+        if (now - lastShiftTime < 350) {
+          lastShiftTime = 0;
+          setShowTextSearch(false);
+          setShowFileSearch(true);
+        } else {
+          lastShiftTime = now;
+        }
+      } else {
+        lastShiftTime = 0;
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
   const [leftWidth, setLeftWidth] = useState<number>(264);
   const [filesWidth, setFilesWidth] = useState<number>(215);
   const [rightWidth, setRightWidth] = useState<number>(430);
@@ -123,7 +398,7 @@ export function App() {
       };
       const title =
         customTitle ||
-        (harness === "zsh" ? `zsh #${count}` : `${harness} #${count}`);
+        (harness === "zsh" ? `Terminal #${count}` : `${harness} #${count}`);
       const newSession: TerminalSession = {
         id: makeId(),
         title,
@@ -142,7 +417,7 @@ export function App() {
   // Open an initial zsh tab once projectPath is loaded
   useEffect(() => {
     if (projectPath && sessions.length === 0) {
-      startSession("zsh", "zsh • main", "");
+      startSession("zsh", "Terminal • main", "");
     }
   }, [projectPath]);
 
@@ -207,7 +482,7 @@ export function App() {
     }
   };
 
-  const handleOpenFile = async (fullPath: string) => {
+  const handleOpenFile = async (fullPath: string, line?: number) => {
     const ext = fullPath.split(".").pop()?.toLowerCase() || "";
     const mimeMap: Record<string, string> = {
       png: "image/png",
@@ -243,7 +518,7 @@ export function App() {
         filePath: fullPath,
       });
       setSelectedTreeFile(fullPath);
-      setRightPanel({ mode: "file", filePath: fullPath, content });
+      setRightPanel({ mode: "file", filePath: fullPath, content, line });
     } catch (err) {
       setSelectedTreeFile(fullPath);
       setRightPanel({
@@ -288,16 +563,29 @@ export function App() {
           </button>
 
           {gitOverview.is_repo && (
-            <div className="branch-badge mono" title="Текущая Git-ветка">
+            <button
+              ref={branchBtnRef}
+              className="branch-badge mono"
+              style={{ cursor: "pointer" }}
+              onClick={() => {
+                const rect = branchBtnRef.current?.getBoundingClientRect();
+                setBranchesAnchor(
+                  rect ? { top: rect.bottom + 6, left: rect.left } : null
+                );
+                setInitialPushTarget(null);
+                setShowBranchesModal(true);
+              }}
+              title={t(locale, "manageBranches")}
+            >
               <GitBranch size={12} />
               <span>{gitOverview.branch}</span>
-            </div>
+            </button>
           )}
 
           <button
             className={`pill-btn ${showFiles ? "active" : ""}`}
             onClick={() => setShowFiles((v) => !v)}
-            title="Показать/скрыть структуру проекта (Ctrl+B)"
+            title={t(locale, "showHideFiles")}
           >
             <PanelLeft size={14} />
             <span>Files (⌃B)</span>
@@ -312,6 +600,66 @@ export function App() {
           >
             <TerminalIcon size={13} />
             <span>Custom / API</span>
+          </button>
+          {pushStatus && (
+            <div
+              ref={pushPillRef}
+              className={`push-status-pill mono ${pushStatus.state}`}
+              title={pushStatus.state === "error" ? "Нажмите, чтобы увидеть полный текст ошибки" : pushStatus.label}
+              onClick={() => {
+                if (pushStatus.state === "error") {
+                  const rect = pushPillRef.current?.getBoundingClientRect();
+                  setPushErrorAnchor(
+                    rect ? { top: rect.bottom + 6, left: rect.left } : null
+                  );
+                  setPushErrorExpanded((v) => !v);
+                }
+              }}
+            >
+              {pushStatus.state === "pushing" && (
+                <Loader2 size={12} className="spin-icon" />
+              )}
+              {pushStatus.state === "done" && <Check size={12} />}
+              <span className="push-status-label">{pushStatus.label}</span>
+              {(pushStatus.state === "pushing" || pushStatus.state === "error") && (
+                <button
+                  className="push-pill-close"
+                  title={pushStatus.state === "pushing" ? "Отменить Push" : "Закрыть"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (pushStatus.state === "pushing") {
+                      invoke("cancel_git_push").catch(() => {});
+                    } else {
+                      setPushStatus(null);
+                      setPushErrorExpanded(false);
+                    }
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          )}
+          {reviewComments.length > 0 && (
+            <button
+              className="btn-send-review"
+              disabled={!activeSessionId}
+              onClick={sendReviewToAgent}
+              title={t(locale, "sendToAgentTitle")}
+            >
+              {t(locale, "sendToAgent")} ({reviewComments.length})
+            </button>
+          )}
+          <button
+            className="pill-btn"
+            onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            title={
+              theme === "light"
+                ? t(locale, "switchToDark")
+                : t(locale, "switchToLight")
+            }
+          >
+            {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
           </button>
           <button
             className="pill-btn"
@@ -352,14 +700,16 @@ export function App() {
                 className="launch-btn mono"
                 onClick={() => startSession("zsh")}
               >
-                + zsh
+                + Terminal
               </button>
             </div>
           </div>
 
           <div className="section-block">
             <div className="section-title">
-              <span>Active Sessions ({sessions.length})</span>
+              <span>
+                {t(locale, "activeSessions")} ({sessions.length})
+              </span>
             </div>
             <div className="session-list">
               {sessions.map((s) => {
@@ -371,6 +721,16 @@ export function App() {
                       s.id === activeSessionId ? "active" : ""
                     }`}
                     onClick={() => setActiveSessionId(s.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSessionMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        sessionId: s.id,
+                        title: s.title,
+                        source: "sidebar",
+                      });
+                    }}
                   >
                     <div className="session-meta">
                       <div className="session-name-row">
@@ -379,7 +739,27 @@ export function App() {
                             s.status === "active" ? "dot-active" : "dot-exited"
                           }`}
                         />
-                        <span className="mono">{s.title}</span>
+                        {renamingSession?.id === s.id &&
+                        renamingSession.source === "sidebar" ? (
+                          <input
+                            autoFocus
+                            className="inline-rename-input mono"
+                            value={renameDraft}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                saveSessionRename(s.id, renameDraft);
+                              } else if (e.key === "Escape") {
+                                setRenamingSession(null);
+                              }
+                            }}
+                            onBlur={() => setRenamingSession(null)}
+                          />
+                        ) : (
+                          <span className="mono">{s.title}</span>
+                        )}
                       </div>
                       <div className="session-sub mono">{folderName}</div>
                     </div>
@@ -401,11 +781,13 @@ export function App() {
 
           <div className="section-block" style={{ borderBottom: "none" }}>
             <div className="section-title">
-              <span>Git Changes ({gitOverview.files.length})</span>
+              <span>
+                {t(locale, "gitChanges")} ({gitOverview.files.length})
+              </span>
               <button
                 className="icon-btn"
                 onClick={refreshGit}
-                title="Обновить Git-статус"
+                title={t(locale, "refreshGit")}
               >
                 <RefreshCw size={12} />
               </button>
@@ -413,38 +795,39 @@ export function App() {
 
             {!gitOverview.is_repo ? (
               <div style={{ fontSize: 12, color: "#6e7681" }}>
-                Не Git-репозиторий
+                {t(locale, "notGitRepo")}
               </div>
             ) : gitOverview.files.length === 0 ? (
               <div style={{ fontSize: 12, color: "#6e7681" }}>
-                Нет изменённых файлов
+                {t(locale, "noChangedFiles")}
               </div>
             ) : (
-              <div className="git-list">
-                {gitOverview.files.map((f) => (
-                  <div
-                    key={f.path}
-                    className={`git-item ${
-                      rightPanel?.mode === "diff" &&
-                      rightPanel.filePath === f.path
-                        ? "active"
-                        : ""
-                    }`}
-                    onClick={() => handleOpenGitDiff(f.path)}
-                    onDoubleClick={() => {
-                      const fullPath = `${projectPath}/${f.path}`;
-                      setShowFiles(true);
-                      handleOpenFile(fullPath);
-                    }}
-                    title={`${f.path} (двойной клик — открыть файл)`}
-                  >
-                    <span className={`git-badge mono git-${f.status}`}>
-                      {f.status}
-                    </span>
-                    <span className="git-path mono">{f.path}</span>
-                  </div>
-                ))}
-              </div>
+              <GitChangesPanel
+                projectPath={projectPath}
+                files={gitOverview.files}
+                repos={gitOverview.repos}
+                activeFilePath={
+                  rightPanel?.mode === "diff" ? rightPanel.filePath : undefined
+                }
+                selectedFiles={selectedGitFiles}
+                onToggleFile={handleToggleGitFile}
+                onToggleGroup={handleToggleGitGroup}
+                onClearSelection={() => setSelectedGitFiles(new Set())}
+                partialFiles={partialFiles}
+                onClearPartial={clearPartialFor}
+                onOpenDiff={handleOpenGitDiff}
+                onOpenFile={(filePath) => {
+                  const fullPath = `${projectPath}/${filePath}`;
+                  setShowFiles(true);
+                  handleOpenFile(fullPath);
+                }}
+                onRevert={handleRevertFile}
+                onRefreshGit={refreshGit}
+                onOpenPush={(target) => {
+                  setInitialPushTarget(target ?? null);
+                  setShowBranchesModal(true);
+                }}
+              />
             )}
           </div>
         </aside>
@@ -466,6 +849,7 @@ export function App() {
               gitFiles={gitOverview.files}
               width={filesWidth}
               onSelectFile={handleOpenFile}
+              onRevertFile={handleRevertFile}
               onClose={() => setShowFiles(false)}
             />
             <div
@@ -487,14 +871,59 @@ export function App() {
                 className={`term-tab mono ${
                   s.id === activeSessionId ? "active" : ""
                 }`}
-                onClick={() => setActiveSessionId(s.id)}
+                onClick={() => {
+                  setActiveSessionId(s.id);
+                  if (s.hasUnread) {
+                    setSessions((prev) =>
+                      prev.map((item) =>
+                        item.id === s.id ? { ...item, hasUnread: false } : item
+                      )
+                    );
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setSessionMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    sessionId: s.id,
+                    title: s.title,
+                    source: "tab",
+                  });
+                }}
               >
                 <span
                   className={`status-dot ${
                     s.status === "active" ? "dot-active" : "dot-exited"
                   }`}
                 />
-                <span>{s.title}</span>
+                {renamingSession?.id === s.id &&
+                renamingSession.source === "tab" ? (
+                  <input
+                    autoFocus
+                    className="inline-rename-input mono"
+                    value={renameDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        saveSessionRename(s.id, renameDraft);
+                      } else if (e.key === "Escape") {
+                        setRenamingSession(null);
+                      }
+                    }}
+                    onBlur={() => setRenamingSession(null)}
+                  />
+                ) : (
+                  <span>{s.title}</span>
+                )}
+                {s.hasUnread && (
+                  <span
+                    className="tab-unread-dot"
+                    title="Агент завершил вывод"
+                  />
+                )}
                 <button
                   className="icon-btn"
                   onClick={(e) => {
@@ -511,7 +940,7 @@ export function App() {
             <button
               className="new-tab-btn"
               onClick={() => startSession("zsh")}
-              title="Открыть новую вкладку терминала (zsh)"
+              title={t(locale, "openTerminal")}
             >
               <Plus size={14} />
             </button>
@@ -520,13 +949,13 @@ export function App() {
           <div className="terminal-viewport">
             {sessions.length === 0 ? (
               <div className="empty-center">
-                <div>Нет активных вкладок терминала</div>
+                <div>{t(locale, "noTerminalTabs")}</div>
                 <button
                   className="pill-btn active"
                   onClick={() => startSession("zsh")}
                 >
                   <Plus size={14} />
-                  Открыть терминал
+                  {t(locale, "openTerminal")}
                 </button>
               </div>
             ) : (
@@ -536,6 +965,13 @@ export function App() {
                   session={s}
                   isActive={s.id === activeSessionId}
                   onExit={handleSessionExit}
+                  onIdleNotify={(id) =>
+                    setSessions((prev) =>
+                      prev.map((item) =>
+                        item.id === id ? { ...item, hasUnread: true } : item
+                      )
+                    )
+                  }
                 />
               ))
             )}
@@ -555,6 +991,56 @@ export function App() {
             <DiffCodePanel
               view={rightPanel}
               width={rightWidth}
+              projectPath={projectPath}
+              reviewComments={reviewComments}
+              onAddReviewComment={(c) =>
+                setReviewComments((prev) => [
+                  ...prev,
+                  { ...c, id: `${Date.now()}-${Math.random()}` },
+                ])
+              }
+              onRemoveReviewComment={(id) =>
+                setReviewComments((prev) => prev.filter((c) => c.id !== id))
+              }
+              selectedDiffLines={
+                rightPanel.mode === "diff"
+                  ? partialFiles[rightPanel.filePath]?.selected
+                  : undefined
+              }
+              isFullFileSelected={
+                rightPanel.mode === "diff" &&
+                selectedGitFiles.has(rightPanel.filePath)
+              }
+              onToggleDiffLine={handleToggleDiffLine}
+              hasPrevFile={
+                rightPanel.mode === "diff" &&
+                gitOverview.files.findIndex((f) => f.path === rightPanel.filePath) > 0
+              }
+              hasNextFile={
+                rightPanel.mode === "diff" &&
+                (() => {
+                  const idx = gitOverview.files.findIndex(
+                    (f) => f.path === rightPanel.filePath
+                  );
+                  return idx >= 0 && idx < gitOverview.files.length - 1;
+                })()
+              }
+              onPrevFile={() => {
+                if (rightPanel.mode !== "diff") return;
+                const idx = gitOverview.files.findIndex(
+                  (f) => f.path === rightPanel.filePath
+                );
+                if (idx > 0) handleOpenGitDiff(gitOverview.files[idx - 1].path);
+              }}
+              onNextFile={() => {
+                if (rightPanel.mode !== "diff") return;
+                const idx = gitOverview.files.findIndex(
+                  (f) => f.path === rightPanel.filePath
+                );
+                if (idx >= 0 && idx < gitOverview.files.length - 1) {
+                  handleOpenGitDiff(gitOverview.files[idx + 1].path);
+                }
+              }}
               onStage={handleStageFile}
               onRevert={handleRevertFile}
               onSaveFile={handleSaveFile}
@@ -572,6 +1058,127 @@ export function App() {
       )}
 
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+
+      {showFileSearch && (
+        <FileSearchModal
+          projectPath={projectPath}
+          onClose={() => setShowFileSearch(false)}
+          onSelectFile={(fullPath) => {
+            setShowFiles(true);
+            handleOpenFile(fullPath);
+          }}
+        />
+      )}
+
+      {showTextSearch && (
+        <TextSearchModal
+          projectPath={projectPath}
+          onClose={() => setShowTextSearch(false)}
+          onSelectFile={(fullPath, line) => {
+            setShowFiles(true);
+            handleOpenFile(fullPath, line);
+          }}
+        />
+      )}
+
+      {pushErrorExpanded && pushStatus?.state === "error" && (
+        <div
+          className="search-modal-backdrop"
+          style={{ background: "transparent", paddingTop: 0 }}
+          onClick={() => setPushErrorExpanded(false)}
+        >
+          <div
+            className="search-modal"
+            style={{
+              width: 560,
+              minHeight: 140,
+              ...(pushErrorAnchor
+                ? {
+                    position: "fixed",
+                    top: pushErrorAnchor.top,
+                    left: Math.min(pushErrorAnchor.left, window.innerWidth - 580),
+                  }
+                : {}),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="search-modal-header">
+              <span style={{ fontWeight: 600, fontSize: 13, color: "var(--accent-red)", flex: 1 }}>
+                Ошибка Push
+              </span>
+              <button
+                className="icon-btn"
+                onClick={() => setPushErrorExpanded(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div
+              className="mono"
+              style={{
+                padding: 14,
+                fontSize: 12,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                color: "var(--text-primary)",
+                maxHeight: 320,
+                overflow: "auto",
+              }}
+            >
+              {pushStatus.detail || pushStatus.label}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sessionMenu && (
+        <div
+          className="branches-context-menu"
+          style={{ top: sessionMenu.y, left: sessionMenu.x }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="branches-context-item"
+            onClick={() => {
+              const id = sessionMenu.sessionId;
+              setSessionMenu(null);
+              changeSessionFolder(id);
+            }}
+          >
+            <FolderOpen size={13} />
+            <span>{t(locale, "changeFolder")}</span>
+          </button>
+          <button
+            className="branches-context-item"
+            onClick={() => {
+              setRenamingSession({
+                id: sessionMenu.sessionId,
+                source: sessionMenu.source,
+              });
+              setRenameDraft(sessionMenu.title);
+              setSessionMenu(null);
+            }}
+          >
+            <span>{t(locale, "rename")}</span>
+          </button>
+        </div>
+      )}
+
+      {showBranchesModal && (
+        <GitBranchesModal
+          projectPath={projectPath}
+          repos={gitOverview.repos ?? []}
+          initialPushTarget={initialPushTarget}
+          anchor={branchesAnchor}
+          onStartPush={handleBackgroundPush}
+          onClose={() => {
+            setShowBranchesModal(false);
+            setInitialPushTarget(null);
+            setBranchesAnchor(null);
+          }}
+          onRefreshGit={refreshGit}
+        />
+      )}
     </div>
   );
 }

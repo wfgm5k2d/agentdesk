@@ -10,6 +10,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  RotateCcw,
   X,
 } from "lucide-react";
 import type { FileEntry, GitFileStatus } from "../types";
@@ -20,6 +21,7 @@ interface FileTreeDrawerProps {
   gitFiles?: GitFileStatus[];
   width?: number;
   onSelectFile: (fullPath: string) => void;
+  onRevertFile?: (relPath: string) => void;
   onClose: () => void;
 }
 
@@ -28,9 +30,12 @@ interface TreeNodeProps {
   depth: number;
   projectPath: string;
   selectedFile: string | null;
-  gitMap: Map<string, string>;
+  selectedNodePath: string | null;
+  revealPath?: string | null;
+  gitMap: Map<string, GitFileStatus>;
   refreshKey: number;
   onSelectFile: (fullPath: string) => void;
+  onSelectNode: (fullPath: string) => void;
   onContextMenu: (e: React.MouseEvent, targetDir: string) => void;
 }
 
@@ -60,9 +65,12 @@ function TreeNode({
   depth,
   projectPath,
   selectedFile,
+  selectedNodePath,
+  revealPath,
   gitMap,
   refreshKey,
   onSelectFile,
+  onSelectNode,
   onContextMenu,
 }: TreeNodeProps) {
   const [expanded, setExpanded] = useState(false);
@@ -94,7 +102,28 @@ function TreeNode({
     }
   }, [refreshKey]);
 
+  useEffect(() => {
+    if (
+      entry.is_dir &&
+      revealPath &&
+      revealPath.startsWith(`${entry.path}/`)
+    ) {
+      if (!loaded) {
+        invoke<FileEntry[]>("list_dir", { dirPath: entry.path })
+          .then((items) => {
+            setChildren(items);
+            setLoaded(true);
+            setExpanded(true);
+          })
+          .catch(() => {});
+      } else {
+        setExpanded(true);
+      }
+    }
+  }, [revealPath, entry.is_dir, entry.path, loaded]);
+
   const toggle = async () => {
+    onSelectNode(entry.path);
     if (!entry.is_dir) {
       onSelectFile(entry.path);
       return;
@@ -116,7 +145,8 @@ function TreeNode({
   const relPath = entry.path.startsWith(projectPath + "/")
     ? entry.path.slice(projectPath.length + 1)
     : entry.name;
-  const gitStatus = gitMap.get(relPath);
+  const gitInfo = gitMap.get(relPath);
+  const gitStatus = gitInfo?.status;
   const nameColor =
     gitStatus === "U"
       ? "#f85149"
@@ -130,7 +160,7 @@ function TreeNode({
     <div>
       <div
         className={`tree-row mono ${isSelected ? "active" : ""}`}
-        style={{ paddingLeft: `${8 + depth * 14}px`, color: isSelected ? "#58a6ff" : nameColor }}
+        style={{ paddingLeft: `${8 + depth * 14}px`, color: nameColor }}
         onClick={toggle}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -153,7 +183,20 @@ function TreeNode({
         ) : (
           getFileIcon(entry.name)
         )}
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{entry.name}</span>
+        <span
+          className={
+            gitInfo?.status === "U"
+              ? "git-name-U"
+              : gitInfo?.staged || gitInfo?.status === "A"
+              ? "git-name-staged"
+              : gitInfo?.status === "M"
+              ? "git-name-M"
+              : ""
+          }
+          style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+        >
+          {entry.name}
+        </span>
       </div>
 
       {entry.is_dir && expanded && (
@@ -165,9 +208,12 @@ function TreeNode({
               depth={depth + 1}
               projectPath={projectPath}
               selectedFile={selectedFile}
+              selectedNodePath={selectedNodePath}
+              revealPath={revealPath}
               gitMap={gitMap}
               refreshKey={refreshKey}
               onSelectFile={onSelectFile}
+              onSelectNode={onSelectNode}
               onContextMenu={onContextMenu}
             />
           ))}
@@ -183,14 +229,24 @@ export function FileTreeDrawer({
   gitFiles = [],
   width = 215,
   onSelectFile,
+  onRevertFile,
   onClose,
 }: FileTreeDrawerProps) {
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [selectedNodePath, setSelectedNodePath] = useState<string | null>(
+    selectedFile
+  );
+
+  useEffect(() => {
+    if (selectedFile) {
+      setSelectedNodePath(selectedFile);
+    }
+  }, [selectedFile]);
   const [menu, setMenu] = useState<{ x: number; y: number; targetDir: string } | null>(null);
   const [creating, setCreating] = useState<{ kind: "file" | "dir"; targetDir: string } | null>(null);
   const [newName, setNewName] = useState("");
-  const gitMap = new Map(gitFiles.map((f) => [f.path, f.status]));
+  const gitMap = new Map(gitFiles.map((f) => [f.path, f]));
 
   useEffect(() => {
     invoke<FileEntry[]>("list_dir", { dirPath: projectPath })
@@ -233,7 +289,20 @@ export function FileTreeDrawer({
   };
 
   return (
-    <aside className="files-drawer" style={{ width }}>
+    <aside
+      className="files-drawer"
+      style={{ width }}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+          const sel = window.getSelection()?.toString();
+          if (!sel && selectedNodePath) {
+            e.preventDefault();
+            navigator.clipboard.writeText(selectedNodePath).catch(() => {});
+          }
+        }
+      }}
+    >
       <div className="panel-header">
         <span>PROJECT FILES</span>
         <button className="icon-btn" onClick={onClose} title="Свернуть (Ctrl+B)">
@@ -276,9 +345,12 @@ export function FileTreeDrawer({
             depth={0}
             projectPath={projectPath}
             selectedFile={selectedFile}
+            selectedNodePath={selectedNodePath}
+            revealPath={selectedFile}
             gitMap={gitMap}
             refreshKey={refreshKey}
             onSelectFile={onSelectFile}
+            onSelectNode={setSelectedNodePath}
             onContextMenu={handleContextMenu}
           />
         ))}
@@ -291,8 +363,8 @@ export function FileTreeDrawer({
             left: menu.x,
             top: menu.y,
             zIndex: 100,
-            background: "#161b22",
-            border: "1px solid #30363d",
+            background: "var(--bg-header)",
+            border: "1px solid var(--border)",
             borderRadius: 7,
             padding: 4,
             minWidth: 155,
@@ -322,6 +394,27 @@ export function FileTreeDrawer({
             <FolderPlus size={13} color="#3fb950" />
             <span>Новая папка</span>
           </div>
+          {(() => {
+            const target = selectedNodePath || selectedFile;
+            if (!target || !onRevertFile) return null;
+            const rel = target.startsWith(projectPath + "/")
+              ? target.slice(projectPath.length + 1)
+              : target;
+            const st = gitMap.get(rel)?.status;
+            if (!st || st === "U") return null;
+            return (
+              <div
+                className="tree-row"
+                onClick={() => {
+                  setMenu(null);
+                  onRevertFile(rel);
+                }}
+              >
+                <RotateCcw size={13} color="#f85149" />
+                <span>Checkout (откатить)</span>
+              </div>
+            );
+          })()}
         </div>
       )}
     </aside>
