@@ -9,6 +9,14 @@ import {
 } from "../utils/langRegistry";
 
 import {
+  DEFAULT_KEYBINDINGS,
+  formatShortcutFromEvent,
+  getStoredKeybindings,
+  setStoredKeybindings,
+  type KeybindingAction,
+  type KeybindingsMap,
+} from "../keybindings";
+import {
   getStoredLocale,
   setStoredLocale,
   t,
@@ -21,6 +29,11 @@ interface SettingsModalProps {
 
 export function SettingsModal({ onClose }: SettingsModalProps) {
   const [locale, setLocale] = useState<Locale>(getStoredLocale);
+  const [keybindings, setKeybindings] = useState<KeybindingsMap>(
+    getStoredKeybindings
+  );
+  const [recordingAction, setRecordingAction] =
+    useState<KeybindingAction | null>(null);
   const [installed, setInstalled] = useState<string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -110,6 +123,108 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             <option value="ru">Русский</option>
             <option value="en">English</option>
           </select>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginTop: 6,
+          }}
+        >
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: "var(--text-secondary)",
+            }}
+          >
+            {locale === "en" ? "Keyboard Shortcuts" : "Горячие клавиши"}
+          </span>
+          <button
+            className="branches-show-more"
+            style={{ margin: 0 }}
+            onClick={() => {
+              setKeybindings({ ...DEFAULT_KEYBINDINGS });
+              setStoredKeybindings({ ...DEFAULT_KEYBINDINGS });
+            }}
+          >
+            {locale === "en" ? "Reset" : "Сбросить"}
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {(
+            [
+              [
+                "textSearch",
+                locale === "en" ? "Search in files" : "Поиск по файлам",
+              ],
+              [
+                "toggleFiles",
+                locale === "en" ? "Toggle Project Files" : "Показать/скрыть Files",
+              ],
+              [
+                "revertFile",
+                locale === "en" ? "Checkout (revert file)" : "Checkout (откатить файл)",
+              ],
+              [
+                "stageFile",
+                locale === "en" ? "Stage file (git add)" : "Добавить в индекс (git add)",
+              ],
+            ] as [KeybindingAction, string][]
+          ).map(([action, label]) => {
+            const isRec = recordingAction === action;
+            return (
+              <div
+                key={action}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "6px 10px",
+                  borderRadius: 6,
+                  background: "var(--bg-panel)",
+                  border: "1px solid var(--border-muted)",
+                  fontSize: 12,
+                }}
+              >
+                <span>{label}</span>
+                <button
+                  className="branches-show-more mono"
+                  style={{
+                    margin: 0,
+                    borderColor: isRec ? "var(--accent-blue)" : undefined,
+                    color: isRec ? "var(--accent-blue)" : undefined,
+                  }}
+                  onClick={() => setRecordingAction(action)}
+                  onKeyDown={(e) => {
+                    if (!isRec) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.key === "Escape") {
+                      setRecordingAction(null);
+                      return;
+                    }
+                    const combo = formatShortcutFromEvent(e.nativeEvent);
+                    if (combo) {
+                      const next = { ...keybindings, [action]: combo };
+                      setKeybindings(next);
+                      setStoredKeybindings(next);
+                      setRecordingAction(null);
+                    }
+                  }}
+                >
+                  {isRec
+                    ? locale === "en"
+                      ? "Press keys..."
+                      : "Нажмите клавиши..."
+                    : keybindings[action]}
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", marginTop: 4 }}>

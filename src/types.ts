@@ -8,7 +8,6 @@ export interface TerminalSession {
   cwd: string;
   status: "active" | "exited";
   createdAt: number;
-  hasUnread?: boolean;
 }
 
 export interface GitFileStatus {

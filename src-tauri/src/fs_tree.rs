@@ -17,7 +17,6 @@ const IGNORED_DIRS: &[&str] = &[
     "dist",
     ".venv",
     "__pycache__",
-    "vendor",
     "var",
     "cache",
     ".cache",
@@ -100,6 +99,32 @@ pub fn create_dir(dir_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn delete_path(target_path: String) -> Result<(), String> {
+    let path = Path::new(&target_path);
+    if !path.exists() {
+        return Err("Path does not exist".to_string());
+    }
+    if path.is_dir() {
+        fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    let old = Path::new(&old_path);
+    let new = Path::new(&new_path);
+    if !old.exists() {
+        return Err("Source path does not exist".to_string());
+    }
+    if new.exists() {
+        return Err("Target path already exists".to_string());
+    }
+    fs::rename(old, new).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn read_file_base64(file_path: String) -> Result<String, String> {
     let bytes = fs::read(Path::new(&file_path)).map_err(|e| e.to_string())?;
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -134,6 +159,27 @@ pub struct TextSearchMatch {
     pub preview: String,
 }
 
+fn fuzzy_matches(haystack_lower: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if haystack_lower.contains(query_lower) {
+        return true;
+    }
+    let mut q_chars = query_lower.chars();
+    let mut current = q_chars.next();
+    for c in haystack_lower.chars() {
+        if let Some(qc) = current {
+            if c == qc {
+                current = q_chars.next();
+            }
+        } else {
+            return true;
+        }
+    }
+    current.is_none()
+}
+
 fn search_files_recursive(
     root: &Path,
     dir: &Path,
@@ -162,7 +208,7 @@ fn search_files_recursive(
             search_files_recursive(root, &path, query_lower, out, limit);
         } else if let Ok(rel) = path.strip_prefix(root) {
             let rel_str = rel.to_string_lossy().to_string();
-            if query_lower.is_empty() || rel_str.to_lowercase().contains(query_lower) {
+            if fuzzy_matches(&rel_str.to_lowercase(), query_lower) {
                 out.push(rel_str);
             }
         }

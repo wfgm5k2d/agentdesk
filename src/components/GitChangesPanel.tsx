@@ -161,6 +161,8 @@ function FolderList({
                     className={`git-path mono ${
                       file.status === "U"
                         ? "git-name-U"
+                        : file.status === "D"
+                        ? "git-name-D"
                         : file.staged || file.status === "A"
                         ? "git-name-staged"
                         : file.status === "M"
@@ -223,6 +225,29 @@ function GitSection({
         className="git-section-header"
         onClick={() => setSectionOpen((v) => !v)}
       >
+        {!isMultiRepo && (
+          <input
+            type="checkbox"
+            className="git-checkbox"
+            ref={(el) => {
+              if (el) {
+                const paths = files.map((f) => f.path);
+                const all = paths.length > 0 && paths.every((p) => selectedFiles.has(p));
+                const some =
+                  !all &&
+                  paths.some(
+                    (p) =>
+                      selectedFiles.has(p) ||
+                      (!!partialFiles?.[p] && partialFiles[p].selected.size > 0)
+                  );
+                el.indeterminate = some;
+              }
+            }}
+            checked={files.length > 0 && files.every((f) => selectedFiles.has(f.path))}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => onToggleGroup(files.map((f) => f.path))}
+          />
+        )}
         {sectionOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         <span className="git-section-title">{title}</span>
         <span className="git-section-count">{files.length}</span>

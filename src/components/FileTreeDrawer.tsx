@@ -10,7 +10,9 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Pencil,
   RotateCcw,
+  Trash2,
   X,
 } from "lucide-react";
 import type { FileEntry, GitFileStatus } from "../types";
@@ -187,6 +189,8 @@ function TreeNode({
           className={
             gitInfo?.status === "U"
               ? "git-name-U"
+              : gitInfo?.status === "D"
+              ? "git-name-D"
               : gitInfo?.staged || gitInfo?.status === "A"
               ? "git-name-staged"
               : gitInfo?.status === "M"
@@ -237,6 +241,15 @@ export function FileTreeDrawer({
   const [selectedNodePath, setSelectedNodePath] = useState<string | null>(
     selectedFile
   );
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setRefreshKey((k) => k + 1);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (selectedFile) {
@@ -331,6 +344,45 @@ export function FileTreeDrawer({
         </form>
       )}
 
+      {renamingPath && (
+        <div
+          style={{
+            padding: "6px 8px",
+            borderBottom: "1px solid var(--border)",
+            display: "flex",
+            gap: 4,
+          }}
+        >
+          <input
+            autoFocus
+            className="inline-rename-input mono"
+            style={{ flex: 1, width: "auto" }}
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={async (e) => {
+              if (e.key === "Enter" && renameValue.trim()) {
+                const slash = renamingPath.lastIndexOf("/");
+                const parent = slash === -1 ? projectPath : renamingPath.slice(0, slash);
+                const newPath = `${parent}/${renameValue.trim()}`;
+                try {
+                  await invoke("rename_path", {
+                    oldPath: renamingPath,
+                    newPath,
+                  });
+                  setRefreshKey((k) => k + 1);
+                } catch {
+                  // ignore
+                }
+                setRenamingPath(null);
+              } else if (e.key === "Escape") {
+                setRenamingPath(null);
+              }
+            }}
+            onBlur={() => setRenamingPath(null)}
+          />
+        </div>
+      )}
+
       <div
         className="tree-scroll"
         onContextMenu={(e) => {
@@ -394,6 +446,41 @@ export function FileTreeDrawer({
             <FolderPlus size={13} color="#3fb950" />
             <span>Новая папка</span>
           </div>
+          {(() => {
+            const target = selectedNodePath || selectedFile;
+            if (!target) return null;
+            const name = target.split("/").pop() || target;
+            return (
+              <>
+                <div
+                  className="tree-row"
+                  onClick={() => {
+                    setRenamingPath(target);
+                    setRenameValue(name);
+                    setMenu(null);
+                  }}
+                >
+                  <Pencil size={13} color="#58a6ff" />
+                  <span>Переименовать</span>
+                </div>
+                <div
+                  className="tree-row"
+                  onClick={async () => {
+                    setMenu(null);
+                    try {
+                      await invoke("delete_path", { targetPath: target });
+                      setRefreshKey((k) => k + 1);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                >
+                  <Trash2 size={13} color="#f85149" />
+                  <span>Удалить</span>
+                </div>
+              </>
+            );
+          })()}
           {(() => {
             const target = selectedNodePath || selectedFile;
             if (!target || !onRevertFile) return null;

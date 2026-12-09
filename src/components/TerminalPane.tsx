@@ -19,7 +19,6 @@ interface TerminalPaneProps {
   session: TerminalSession;
   isActive: boolean;
   onExit: (id: string) => void;
-  onIdleNotify?: (id: string) => void;
 }
 
 const DARK_THEME = {
@@ -68,15 +67,7 @@ const LIGHT_THEME = {
   brightWhite: "#8c959f",
 };
 
-export function TerminalPane({
-  session,
-  isActive,
-  onExit,
-  onIdleNotify,
-}: TerminalPaneProps) {
-  const isActiveRef = useRef(isActive);
-  isActiveRef.current = isActive;
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+export function TerminalPane({ session, isActive, onExit }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -140,14 +131,6 @@ export function TerminalPane({
     const unlistenOutputPromise = listen<PtyOutputPayload>("pty-output", (event) => {
       if (event.payload.id === session.id) {
         term.write(new Uint8Array(event.payload.data));
-        if (!isActiveRef.current && onIdleNotify) {
-          if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-          idleTimerRef.current = setTimeout(() => {
-            if (!isActiveRef.current) {
-              onIdleNotify(session.id);
-            }
-          }, 2500);
-        }
       }
     });
 

@@ -35,7 +35,6 @@ pnpm tauri dev
 ### Возможности
 
 - **Несколько агентов и терминалов рядом**: запускайте Claude, Gemini, Codex, OpenCode или обычный Terminal в отдельных вкладках.
-- **Уведомления о завершении**: если агент в неактивной вкладке закончил вывод и ждёт вас, на вкладке появляется аккуратная красная точка.
 - **Своя папка для каждой сессии**: переименовывайте сессии и вкладки по правому клику и переключайте рабочую папку прямо в запущенном терминале.
 - **Мульти-репозиторный Git**: откройте родительскую папку со всеми микросервисами, и AgentDesk сам найдёт все вложенные репозитории, покажет ветки, статусы и группировку по папкам.
 - **Управление ветками в стиле JetBrains**: поиск по веткам, локальные и удалённые ветки, создание новых веток по ПКМ, индикаторы Pull/Push и фоновый Push с предпросмотром файлов и таймаутом.
@@ -86,7 +85,6 @@ pnpm tauri dev
 ### Features
 
 - **Multiple agents & terminals**: run Claude, Gemini, Codex, OpenCode, or a standard Terminal in separate tabs.
-- **Idle notifications**: when an agent in an inactive tab finishes its output, a subtle red dot appears on the tab.
 - **Per-session workspace**: right-click any session or tab to rename it inline or switch its working directory (`cd`) on the fly.
 - **Multi-repo Git**: open a parent folder containing multiple repositories and AgentDesk automatically discovers all nested repos, branches, and folder-grouped changes.
 - **JetBrains-style branch popover**: search branches, view local and remote branches, create new branches via right-click, see Pull/Push indicators, and push in the background with a diff preview modal.

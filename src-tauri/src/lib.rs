@@ -82,6 +82,8 @@ pub fn run() {
             fs_tree::write_file_content,
             fs_tree::create_file,
             fs_tree::create_dir,
+            fs_tree::delete_path,
+            fs_tree::rename_path,
             fs_tree::get_default_workspace,
             grammars::list_installed_grammars,
             grammars::get_grammar_code,

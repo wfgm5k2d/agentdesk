@@ -356,7 +356,9 @@ body,
 .git-A {
   color: var(--accent-green);
 }
-.git-D,
+.git-D {
+  color: var(--text-muted);
+}
 .git-U {
   color: var(--accent-red);
 }
@@ -1607,6 +1609,10 @@ body,
 
 .git-name-M {
   color: var(--accent-blue) !important;
+}
+
+.git-name-D {
+  color: var(--text-muted) !important;
 }
 
 .git-name-staged {

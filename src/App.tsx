@@ -9,7 +9,6 @@ import {
   Moon,
   PanelLeft,
   Plus,
-  RefreshCw,
   Settings,
   Sun,
   Terminal as TerminalIcon,
@@ -22,6 +21,11 @@ import { GitChangesPanel } from "./components/GitChangesPanel";
 import { FileSearchModal, TextSearchModal } from "./components/SearchModals";
 import { GitBranchesModal } from "./components/GitBranchesModal";
 import { getStoredLocale, t, type Locale } from "./i18n";
+import {
+  getStoredKeybindings,
+  matchesShortcut,
+  type KeybindingsMap,
+} from "./keybindings";
 import { CustomLaunchModal } from "./components/CustomLaunchModal";
 import { SettingsModal } from "./components/SettingsModal";
 import type {
@@ -263,6 +267,19 @@ export function App() {
     () => (localStorage.getItem("agentdesk.theme") as "light" | "dark") || "light"
   );
   const [locale, setLocale] = useState<Locale>(getStoredLocale);
+  const [keybindings, setKeybindings] = useState<KeybindingsMap>(
+    getStoredKeybindings
+  );
+
+  useEffect(() => {
+    const onKbChange = (e: Event) => {
+      const next = (e as CustomEvent<KeybindingsMap>).detail;
+      if (next) setKeybindings(next);
+    };
+    window.addEventListener("agentdesk-keybindings-change", onKbChange);
+    return () =>
+      window.removeEventListener("agentdesk-keybindings-change", onKbChange);
+  }, []);
 
   useEffect(() => {
     const onLocaleChange = (e: Event) => {
@@ -279,6 +296,14 @@ export function App() {
     localStorage.setItem("agentdesk.theme", theme);
   }, [theme]);
 
+  const switchSession = (id: string) => {
+    setActiveSessionId(id);
+    const target = sessions.find((s) => s.id === id);
+    if (target?.cwd && target.cwd !== projectPath) {
+      setProjectPath(target.cwd);
+    }
+  };
+
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
@@ -291,10 +316,44 @@ export function App() {
     let lastShiftTime = 0;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+      if (matchesShortcut(e, keybindings.textSearch)) {
         e.preventDefault();
         setShowFileSearch(false);
         setShowTextSearch(true);
+        return;
+      }
+
+      if (matchesShortcut(e, keybindings.toggleFiles)) {
+        e.preventDefault();
+        setShowFiles((v) => !v);
+        return;
+      }
+
+      if (matchesShortcut(e, keybindings.revertFile)) {
+        const target =
+          rightPanel?.mode === "diff"
+            ? rightPanel.filePath
+            : selectedTreeFile?.startsWith(projectPath + "/")
+            ? selectedTreeFile.slice(projectPath.length + 1)
+            : null;
+        if (target) {
+          e.preventDefault();
+          handleRevertFile(target);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, keybindings.stageFile)) {
+        const target =
+          rightPanel?.mode === "diff"
+            ? rightPanel.filePath
+            : selectedTreeFile?.startsWith(projectPath + "/")
+            ? selectedTreeFile.slice(projectPath.length + 1)
+            : null;
+        if (target) {
+          e.preventDefault();
+          handleStageFile(target);
+        }
         return;
       }
 
@@ -460,6 +519,13 @@ export function App() {
     if (typeof selected === "string" && selected) {
       localStorage.setItem("agentdesk.lastProject", selected);
       setProjectPath(selected);
+      if (activeSessionId) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSessionId ? { ...s, cwd: selected } : s
+          )
+        );
+      }
       setRightPanel(null);
       setSelectedTreeFile(null);
     }
@@ -720,7 +786,7 @@ export function App() {
                     className={`session-item ${
                       s.id === activeSessionId ? "active" : ""
                     }`}
-                    onClick={() => setActiveSessionId(s.id)}
+                    onClick={() => switchSession(s.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setSessionMenu({
@@ -784,13 +850,6 @@ export function App() {
               <span>
                 {t(locale, "gitChanges")} ({gitOverview.files.length})
               </span>
-              <button
-                className="icon-btn"
-                onClick={refreshGit}
-                title={t(locale, "refreshGit")}
-              >
-                <RefreshCw size={12} />
-              </button>
             </div>
 
             {!gitOverview.is_repo ? (
@@ -871,16 +930,7 @@ export function App() {
                 className={`term-tab mono ${
                   s.id === activeSessionId ? "active" : ""
                 }`}
-                onClick={() => {
-                  setActiveSessionId(s.id);
-                  if (s.hasUnread) {
-                    setSessions((prev) =>
-                      prev.map((item) =>
-                        item.id === s.id ? { ...item, hasUnread: false } : item
-                      )
-                    );
-                  }
-                }}
+                onClick={() => switchSession(s.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setSessionMenu({
@@ -917,12 +967,6 @@ export function App() {
                   />
                 ) : (
                   <span>{s.title}</span>
-                )}
-                {s.hasUnread && (
-                  <span
-                    className="tab-unread-dot"
-                    title="Агент завершил вывод"
-                  />
                 )}
                 <button
                   className="icon-btn"
@@ -965,13 +1009,6 @@ export function App() {
                   session={s}
                   isActive={s.id === activeSessionId}
                   onExit={handleSessionExit}
-                  onIdleNotify={(id) =>
-                    setSessions((prev) =>
-                      prev.map((item) =>
-                        item.id === id ? { ...item, hasUnread: true } : item
-                      )
-                    )
-                  }
                 />
               ))
             )}
